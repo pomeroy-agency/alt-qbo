@@ -1,6 +1,6 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { handleApi } from "../src/app/api.js";
-import { runBilling, sendTrialReminders, splitInProportion, unbookedCharges, type BillingConfig } from "../src/billing/billing.js";
+import { invoiceLines, runBilling, sendTrialReminders, splitInProportion, unbookedCharges, type BillingConfig } from "../src/billing/billing.js";
 import type { AdEventsConfig } from "../src/app/ad-events.js";
 import { formEncode, stripeGateway, type ChargeResult, type PaymentGateway } from "../src/billing/gateway.js";
 import { addDays } from "../src/billing/plans.js";
@@ -41,6 +41,15 @@ let seller: { orgId: string; entityId: string };
 const billing: BillingConfig = { gateway, enforce: true, freeOrgNames: [] };
 const opts = { signupCode: "c", billing, mailer: async (m: { to: string; subject: string; text: string }) => { sent.push(m); }, appUrl: BASE };
 const cfg = () => ({ ...billing, mailer: opts.mailer });
+
+/**
+ * These tests run on November 10, 2026, before software becomes taxable in
+ * California (2027-01-01), so their amounts don't change with the real date.
+ * Taxed and split periods are tested in "splits a renewal at the day software
+ * becomes taxable" in billing.test.ts.
+ */
+beforeAll(() => { vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-11-10T20:00:00Z"), shouldAdvanceTime: true }); });
+afterAll(() => { vi.useRealTimers(); });
 
 beforeAll(async () => {
   const s = await setupCaliforniaBusiness("TrailBook Seller");
@@ -271,6 +280,53 @@ describe("partner discount", () => {
     expect(charges.at(-1)!.amountMinor).toBe(1200n);
     const ch = (await pool.query("SELECT lines FROM billing_charges WHERE org_id = $1", [c.orgId])).rows[0];
     expect(ch.lines[0].description).toMatch(/20% partner discount/);
+  });
+});
+
+describe("software becoming taxable on 2027-01-01", () => {
+  it("splits a line by days at each change, to the cent", () => {
+    const line = { description: "TrailBook Books, monthly", quantity: 1, unitMinor: 1500, periodStart: "2026-12-15", periodEnd: "2027-01-14" };
+    const out = invoiceLines([line as never], ["2026-01-01", "2027-01-01"]);
+    expect(out).toEqual([
+      { description: "TrailBook Books, monthly, 2026-12-15 to 2026-12-31", quantity: "1", unitPrice: "8.23", periodStart: "2026-12-15", periodEnd: "2026-12-31" },
+      { description: "TrailBook Books, monthly, 2027-01-01 to 2027-01-14", quantity: "1", unitPrice: "6.77", periodStart: "2027-01-01", periodEnd: "2027-01-14" },
+    ]);
+    // A line inside one tax regime, or starting on the change, stays whole.
+    expect(invoiceLines([{ ...line, periodStart: "2027-01-01", periodEnd: "2027-01-31" } as never], ["2027-01-01"])).toHaveLength(1);
+    expect(invoiceLines([{ ...line, periodStart: "2026-12-01", periodEnd: "2026-12-31" } as never], ["2027-01-01"])).toHaveLength(1);
+    // Several seats keep the count in the description and still add up.
+    const seats = invoiceLines([{ ...line, description: "Extra business", quantity: 3, unitMinor: 1000 } as never], ["2027-01-01"]);
+    expect(seats.map((l) => l.description)).toEqual(["Extra business (3 x $10.00), 2026-12-15 to 2026-12-31", "Extra business (3 x $10.00), 2027-01-01 to 2027-01-14"]);
+    expect(seats.reduce((t, l) => t + Math.round(Number(l.unitPrice) * 100), 0)).toBe(3000);
+  });
+
+  it("splits a renewal at the day software becomes taxable and taxes only the 2027 days", async () => {
+    const taxRates = async () => ({ rate: "0.09750", jurisdiction: "LOS ANGELES" });
+    const c = await customer();
+    await pool.query("UPDATE subscriptions SET trial_ends_on = '2026-12-14' WHERE org_id = $1", [c.orgId]);
+    expect(await runBilling(pool, { ...cfg(), taxRates }, "2026-12-15", c.orgId)).toMatchObject({ charged: 1, failed: 0 });
+    const ch = (await pool.query("SELECT * FROM billing_charges WHERE org_id = $1", [c.orgId])).rows[0];
+    const doc = await withTenant(pool, seller.orgId, (tx) => getDocument(tx, ch.invoice_id));
+    expect(doc.lines.map((l) => [l.servicePeriodStart, l.servicePeriodEnd]))
+      .toEqual([["2026-12-15", "2026-12-31"], ["2027-01-01", "2027-01-14"]]);
+    // 9.75% of $6.77 is $0.66; the December days carry no tax.
+    expect(doc).toMatchObject({ status: "paid", taxMinor: 66n, totalMinor: 1566n });
+    expect(charges.at(-1)!.amountMinor).toBe(1566n);
+  });
+
+  it("releases a renewal held for running across the change, and charges it on the next run", async () => {
+    const c = await customer();
+    await pool.query("UPDATE subscriptions SET trial_ends_on = '2026-12-14' WHERE org_id = $1", [c.orgId]);
+    const down = async () => { throw new Error("lookup down"); };
+    await runBilling(pool, { ...cfg(), taxRates: down }, "2026-12-15", c.orgId);
+    // Held as billing held it before this fix.
+    await pool.query(
+      "UPDATE billing_charges SET status = 'held', failure = $2 WHERE org_id = $1",
+      [c.orgId, "couldn't invoice: line 1: this access period runs across 2027-01-01, when software or app access becomes taxable. Split it into one line before and one from that day."],
+    );
+    const taxRates = async () => ({ rate: "0.09750", jurisdiction: "LOS ANGELES" });
+    expect(await runBilling(pool, { ...cfg(), taxRates }, "2026-12-16", c.orgId)).toMatchObject({ charged: 1 });
+    expect((await pool.query("SELECT status, failure FROM billing_charges WHERE org_id = $1", [c.orgId])).rows).toEqual([{ status: "paid", failure: null }]);
   });
 });
 
