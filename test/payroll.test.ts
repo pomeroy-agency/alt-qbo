@@ -140,6 +140,10 @@ describe("local minimum wages", () => {
     expect(localMinimumWage("Mountain View", "2026-12-31", 3)?.rate).toBe("19.70");
     expect(localMinimumWage("Santa Rosa", "2027-01-01", 3)?.rate).toBe("18.83");
     expect(localMinimumWage("Santa Rosa", "2026-12-31", 3)?.rate).toBe("18.21");
+    expect(localMinimumWage("Daly City", "2027-01-01", 3)?.rate).toBe("18.10");
+    expect(localMinimumWage("Foster City", "2027-01-01", 3)?.rate).toBe("18.36");
+    expect(localMinimumWage("South San Francisco", "2027-01-01", 3)?.rate).toBe("18.75");
+    expect(localMinimumWage("South San Francisco", "2026-12-31", 3)?.rate).toBe("18.15");
     expect(localMinimumWage("Menlo Park", "2027-01-01", 3)?.rate).toBe("18.05");
     expect(localMinimumWage("Richmond", "2027-01-01", 3)?.rate).toBe("19.61");
     expect(localMinimumWage("El Cerrito", "2027-01-01", 3)?.rate).toBe("19.36");
