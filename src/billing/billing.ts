@@ -5,6 +5,7 @@ import { withSystem, withTenant, type Tx } from "../db/pool.js";
 import { appendAudit } from "../core/audit.js";
 import { createContact, recordPayment, updateContact, type ContactAddress } from "../core/documents.js";
 import { CANADIAN_PROVINCES, issueInvoice, type RateLookup } from "../core/sales-tax.js";
+import { salesTaxChangeDates } from "../rules/sales-tax/us-ca-2026.js";
 import type { Mailer } from "../app/mail.js";
 import { recordFirstPayment, type AdEventsConfig } from "../app/ad-events.js";
 import type { PaymentGateway, SavedCard } from "./gateway.js";
@@ -636,8 +637,8 @@ async function attemptCharge(pool: pg.Pool, cfg: BillingConfig, chargeId: string
       const doc = await issueInvoice(tx, {
         orgId: seller.orgId, entityId: seller.entityId, contactId, issueDate: today, dueDate: today,
         memo: `TrailBook subscription, ${c.period_start} to ${c.period_end}`,
-        lines: (c.lines as ChargeLine[]).map((l) => ({
-          description: l.description, quantity: String(l.quantity), unitPrice: money(l.unitMinor), taxCategory: SOFTWARE,
+        lines: invoiceLines(c.lines as ChargeLine[]).map((l) => ({
+          description: l.description, quantity: l.quantity, unitPrice: l.unitPrice, taxCategory: SOFTWARE,
           servicePeriodStart: l.periodStart, servicePeriodEnd: l.periodEnd,
         })),
         idempotencyKey: `billing:${c.id}`, lookup: cfg.taxRates, actor: SYSTEM,
@@ -729,6 +730,26 @@ async function chargeInCad(pool: pg.Pool, cfg: BillingConfig, c: any, sub: Sub, 
   return "paid";
 }
 
+/**
+ * The seller's invoice lines for a charge. A line whose access period runs
+ * across a day software taxability can change (2027-01-01 in California) is
+ * split there by days, since sales tax follows the access period and one line
+ * can't be partly taxable. The pieces add up to the line's amount exactly.
+ */
+export function invoiceLines(lines: ChargeLine[], changes: string[] = salesTaxChangeDates()): { description: string; quantity: string; unitPrice: string; periodStart: string; periodEnd: string }[] {
+  return lines.flatMap((l) => {
+    const cuts = changes.filter((d) => d > l.periodStart && d <= l.periodEnd);
+    if (cuts.length === 0) return [{ description: l.description, quantity: String(l.quantity), unitPrice: money(l.unitMinor), periodStart: l.periodStart, periodEnd: l.periodEnd }];
+    const spans: { start: string; end: string }[] = [];
+    let start = l.periodStart;
+    for (const d of cuts) { spans.push({ start, end: addDays(d, -1) }); start = d; }
+    spans.push({ start, end: l.periodEnd });
+    const amounts = splitInProportion(spans.map((p) => BigInt(daysBetween(p.start, p.end) + 1)), BigInt(l.quantity * l.unitMinor));
+    const each = l.quantity === 1 ? "" : ` (${l.quantity} x ${formatMoney(l.unitMinor)})`;
+    return spans.map((p, i) => ({ description: `${l.description}${each}, ${p.start} to ${p.end}`, quantity: "1", unitPrice: money(amounts[i]!), periodStart: p.start, periodEnd: p.end }));
+  });
+}
+
 /** Splits `total` across `parts` in proportion, to the cent, so the pieces add up exactly. */
 export function splitInProportion(parts: bigint[], total: bigint): bigint[] {
   const whole = parts.reduce((s, p) => s + p, 0n);
@@ -813,6 +834,13 @@ export interface BillingRunResult { charged: number; failed: number; created: nu
 export async function runBilling(pool: pg.Pool, cfg: BillingConfig, today: string, onlyOrg?: string): Promise<BillingRunResult> {
   const result: BillingRunResult = { charged: 0, failed: 0, created: 0 };
   if (!cfg.gateway || !cfg.seller) return result;
+  // Charges held because one invoice line ran across a change in software
+  // taxability (before invoiceLines split such lines) charged nothing; try them again.
+  await pool.query(
+    `UPDATE billing_charges SET status = 'pending', failure = NULL, updated_at = now()
+      WHERE status = 'held' AND failure LIKE 'couldn''t invoice: %this access period runs across%'${onlyOrg ? " AND org_id = $1" : ""}`,
+    onlyOrg ? [onlyOrg] : [],
+  );
   const orgs = (await pool.query(
     onlyOrg ? "SELECT org_id FROM subscriptions WHERE org_id = $1" : "SELECT org_id FROM subscriptions WHERE status <> 'canceled' OR cancel_at_period_end",
     onlyOrg ? [onlyOrg] : [],
