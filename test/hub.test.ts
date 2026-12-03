@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { handleApi } from "../src/app/api.js";
 import { pushChanged, pushStatus, signPayload, verifySignature, SIGNATURE_HEADER, type HubOptions } from "../src/app/hub.js";
 import { runBilling, type BillingConfig } from "../src/billing/billing.js";
@@ -47,6 +47,15 @@ const hub: HubOptions = {
 const billing: BillingConfig = { gateway, enforce: true, freeOrgNames: ["Practice Co"] };
 const opts = { signupCode: "c", billing, hub, appUrl: BASE };
 const cfg = () => billing;
+
+/**
+ * These tests run on November 10, 2026, before software becomes taxable in
+ * California (2027-01-01), so their amounts don't change with the real date.
+ * Taxed and split periods are tested in "splits a renewal at the day software
+ * becomes taxable" in billing.test.ts.
+ */
+beforeAll(() => { vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-11-10T20:00:00Z"), shouldAdvanceTime: true }); });
+afterAll(() => { vi.useRealTimers(); });
 
 beforeAll(async () => {
   const s = await setupCaliforniaBusiness("TrailBook Seller (hub)");

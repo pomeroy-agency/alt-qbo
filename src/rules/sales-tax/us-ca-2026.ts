@@ -191,6 +191,11 @@ export function salesTaxRules(region: string | null, onDate: string): SalesTaxRu
   return PACKS.find((p) => p.place.region === region && p.effectiveFrom <= onDate && onDate <= p.effectiveTo) ?? manualOnly(region);
 }
 
+/** Every date on which a sales-tax pack takes effect, oldest first: the days software taxability can change. */
+export function salesTaxChangeDates(): string[] {
+  return [...new Set(PACKS.map((p) => p.effectiveFrom))].sort();
+}
+
 /** The newest sales-tax pack for a state, for choices that aren't tied to a date. */
 export function latestSalesTaxRules(region: string | null): SalesTaxRulePack | null {
   return PACKS.filter((p) => p.place.region === region).sort((a, b) => b.effectiveFrom.localeCompare(a.effectiveFrom))[0] ?? manualOnly(region);

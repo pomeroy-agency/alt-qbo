@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { handleApi } from "../src/app/api.js";
 import { runBilling, type BillingConfig } from "../src/billing/billing.js";
 import type { ChargeResult, PaymentGateway } from "../src/billing/gateway.js";
@@ -68,6 +68,15 @@ async function payingClient(c: Signed) {
 
 let operator: Signed;
 
+/**
+ * These tests run on November 10, 2026, before software becomes taxable in
+ * California (2027-01-01), so their amounts don't change with the real date.
+ * Taxed and split periods are tested in "splits a renewal at the day software
+ * becomes taxable" in billing.test.ts.
+ */
+beforeAll(() => { vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-11-10T20:00:00Z"), shouldAdvanceTime: true }); });
+afterAll(() => { vi.useRealTimers(); });
+
 beforeAll(async () => {
   const s = await setupCaliforniaBusiness("TrailBook Referral Seller");
   seller = { orgId: s.org.id, entityId: s.entity.id };
@@ -136,7 +145,9 @@ describe("firm referrals", () => {
     // $6 is under the $25 payout minimum, so the monthly note leaves it for later.
     expect(await owedSummary(pool) ?? "").not.toContain("Fee client");
 
-    const paid = await call(operator.o("/referral-fees/payouts"), { cookie: operator.cookie, body: { partnerOrgId: f.orgId, currency: "USD", paidOn: pacificToday(), method: "ACH", reference: "T-1" } });
+    // Fees are earned on the day the database records the payment, which is the real day, not the test's fixed one.
+    const paidOn = (await pool.query("SELECT to_char(now() AT TIME ZONE 'America/Los_Angeles', 'YYYY-MM-DD') AS d")).rows[0].d as string;
+    const paid = await call(operator.o("/referral-fees/payouts"), { cookie: operator.cookie, body: { partnerOrgId: f.orgId, currency: "USD", paidOn, method: "ACH", reference: "T-1" } });
     expect(paid.status).toBe(201);
     expect(paid.data).toMatchObject({ totalMinor: "600", fees: 2, currency: "USD" });
     // A paid bill from the firm in the seller's books.
