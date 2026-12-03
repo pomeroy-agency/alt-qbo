@@ -65,6 +65,8 @@ const ROWS: readonly LocalMinimumWageRow[] = Object.freeze([
   // January 1, 2027, as announced by October 2026
   { place: "Belmont", from: "2027-01-01", rate: "19.60" },
   { place: "Burlingame", from: "2027-01-01", rate: "18.47" },
+  { place: "Daly City", from: "2027-01-01", rate: "18.10" },
+  { place: "Foster City", from: "2027-01-01", rate: "18.36" },
   { place: "Cupertino", from: "2027-01-01", rate: "19.25" },
   { place: "El Cerrito", from: "2027-01-01", rate: "19.36" },
   { place: "Half Moon Bay", from: "2027-01-01", rate: "18.51" },
@@ -84,6 +86,7 @@ const ROWS: readonly LocalMinimumWageRow[] = Object.freeze([
   { place: "San Mateo County (unincorporated)", from: "2027-01-01", rate: "18.58" },
   { place: "Santa Clara", from: "2027-01-01", rate: "19.25" },
   { place: "Santa Rosa", from: "2027-01-01", rate: "18.83" },
+  { place: "South San Francisco", from: "2027-01-01", rate: "18.75" },
   { place: "Sunnyvale", from: "2027-01-01", rate: "20.05" },
   { place: "West Hollywood", from: "2027-01-01", rate: "20.94" },
 ].map((r) => Object.freeze(r)));
